@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.1.15
+
+- **Read-only Storage Explorer API (`/api/storage` & `/api/storage/browse`)**: Tilføjer metadata-only fil-/mappestørrelser, største filer, filantal og ændringsdato for `homeassistant`, `addon_configs`, `backup`, `media` og `share` uden at læse filindhold eller følge symlinks (med path-traversal-beskyttelse og 60 sek. cache).
+- **Backup-fælde-detektion**: `/api/storage` flagger automatisk store `.bak`/`.corrupt`/`.tar`/`.zip`-filer i `/config`, stor `/config/www`-mappe og store `/addon_configs/*`-mapper, der oppuster Home Assistants natlige backups.
+- **Dybere disk-breakdown**: Supervisor-kaldet `/host/disks/default/usage` bruger nu `max_depth=2` med automatisk fallback til `max_depth=1`.
+- **Read-only mounts**: Tilføjer `all_addon_configs`, `backup` og `media` som `read_only: true` i `config.yaml`.
+- 33 tests.
+
 ## 0.1.14
 
 - **Detektion af native Python/C-crashes (`home-assistant.log.fault`)**: Læser og parser nu automatisk Python `faulthandler`-crashdumps (f.eks. `Fatal Python error: Aborted` / `Segmentation fault` i C-extensions som `PyAV` / `stream_worker`), udtrækker signal, crashende tråd, komponent og stack-frame, og opretter en høj-konfidens hændelse (`96%`).

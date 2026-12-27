@@ -14,6 +14,7 @@ from churn_analysis import summarize_groups, suspected_flap_source
 from diagnostic_context import collect_context, automations_context, redact, redact_text
 from ai_export import build_ai_summary, build_ai_readme, build_file_index, build_privacy_manifest
 from config import Settings
+from disk_inspector import STORAGE_ROOTS, detect_backup_traps, scan_root
 from event_monitor import HAEventMonitor
 from log_monitor import LogMonitor
 from metrics import MetricsCollector
@@ -63,6 +64,7 @@ class WebApp:
         self._churn_analysis_cache: dict = {}
         self._diag_context_ts = 0.0
         self._diag_context_cache: dict = {}
+        self._storage_cache: dict[tuple, tuple[float, dict]] = {}
         self.app = web.Application(client_max_size=2 * 1024 * 1024, middlewares=[no_cache_middleware])
         self._routes()
 
@@ -76,6 +78,8 @@ class WebApp:
         self.app.router.add_post("/api/incidents/{incident_id}/ack", self.ack_incident)
         self.app.router.add_get("/api/noisy", self.noisy)
         self.app.router.add_get("/api/logs", self.important_logs)
+        self.app.router.add_get("/api/storage", self.storage_overview)
+        self.app.router.add_get("/api/storage/browse", self.storage_browse)
         self.app.router.add_get("/api/export", self.export)
         self.app.router.add_post("/api/notifications/test", self.test_notification)
         self.app.router.add_post("/api/events/reconnect", self.reconnect_events)
@@ -240,6 +244,68 @@ class WebApp:
         else:
             items = self.storage.get_logs(since, limit, source)
         return web.json_response({"logs": items})
+
+    async def storage_overview(self, request: web.Request) -> web.Response:
+        now = time.time()
+        refresh = request.query.get("refresh") in {"1", "true", "yes"}
+        cache_key = ("overview",)
+        cached = self._storage_cache.get(cache_key)
+        if not refresh and cached and (now - cached[0]) < 60:
+            traps = cached[1]["backup_traps"]
+        else:
+            traps = await asyncio.to_thread(
+                detect_backup_traps,
+                STORAGE_ROOTS["homeassistant"],
+                STORAGE_ROOTS["addon_configs"],
+            )
+            self._storage_cache[cache_key] = (now, {"backup_traps": traps})
+        roots = [
+            {"id": root_id, "path": str(root_path), "exists": root_path.exists()}
+            for root_id, root_path in STORAGE_ROOTS.items()
+        ]
+        return web.json_response({
+            "disk_breakdown": self.metrics.last_disk_breakdown,
+            "roots": roots,
+            "backup_traps": traps,
+        })
+
+    async def storage_browse(self, request: web.Request) -> web.Response:
+        root_id = (request.query.get("root") or "homeassistant").strip()
+        if root_id not in STORAGE_ROOTS:
+            return web.json_response(
+                {"error": f"Unknown storage root '{root_id}'", "valid_roots": list(STORAGE_ROOTS.keys())},
+                status=400,
+            )
+        root_path = STORAGE_ROOTS[root_id]
+        if not root_path.exists():
+            return web.json_response(
+                {"error": f"Storage root '{root_id}' is not mounted ({root_path})"},
+                status=404,
+            )
+        subpath = request.query.get("path") or ""
+        limit = self._clamp_int(request.query.get("limit"), 25, 1, 100)
+        max_depth = self._clamp_int(request.query.get("max_depth"), 3, 1, 6)
+        refresh = request.query.get("refresh") in {"1", "true", "yes"}
+        cache_key = ("browse", root_id, subpath, limit, max_depth)
+        now = time.time()
+        cached = self._storage_cache.get(cache_key)
+        if not refresh and cached and (now - cached[0]) < 60:
+            return web.json_response(cached[1])
+        try:
+            result = await asyncio.to_thread(
+                scan_root,
+                root_path,
+                subpath=subpath,
+                limit=limit,
+                max_depth=max_depth,
+            )
+        except ValueError as exc:
+            return web.json_response({"error": str(exc)}, status=400)
+        except FileNotFoundError as exc:
+            return web.json_response({"error": str(exc)}, status=404)
+        payload = {"root_id": root_id, **result}
+        self._storage_cache[cache_key] = (now, payload)
+        return web.json_response(payload)
 
     async def _relevant_addon_details(self) -> dict[str, dict]:
         """Fetch details only for diagnostic-relevant apps.

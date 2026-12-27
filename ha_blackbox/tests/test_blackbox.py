@@ -18,6 +18,7 @@ from ai_export import build_ai_summary, build_file_index
 from notifier import DirectNotifier
 from event_monitor import HAEventMonitor
 from main import CoreAutoHealWatchdog
+from disk_inspector import detect_backup_traps, resolve_subpath, scan_root
 
 
 class ConfigTests(unittest.TestCase):
@@ -625,6 +626,59 @@ Current thread 0x00007f54ca25eb20 [stream_worker] (most recent call first):
 
             asyncio.run(scenario())
             db.close()
+
+
+class DiskInspectorTests(unittest.TestCase):
+    def test_scan_root_returns_sorted_dirs_and_largest_files(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "big_dir" / "nested").mkdir(parents=True)
+            (root / "small_dir").mkdir(parents=True)
+            (root / "big_dir" / "nested" / "a.bin").write_bytes(b"x" * 2048)
+            (root / "big_dir" / "b.bin").write_bytes(b"y" * 1024)
+            (root / "small_dir" / "c.txt").write_bytes(b"z" * 128)
+            (root / "top.dat").write_bytes(b"w" * 512)
+
+            result = scan_root(root, limit=10, max_depth=3)
+            self.assertEqual(result["file_count"], 4)
+            self.assertEqual(result["total_bytes"], 2048 + 1024 + 128 + 512)
+            self.assertFalse(result["truncated"])
+            self.assertEqual(result["top_entries"][0]["name"], "big_dir")
+            self.assertEqual(result["top_entries"][0]["bytes"], 3072)
+            self.assertEqual(result["top_entries"][1]["name"], "top.dat")
+            self.assertEqual(result["largest_files"][0]["path"], "big_dir/nested/a.bin")
+            self.assertEqual(result["largest_files"][0]["bytes"], 2048)
+
+    def test_scan_root_blocks_path_traversal(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "ha"
+            root.mkdir()
+            with self.assertRaises(ValueError):
+                resolve_subpath(root, "../secret")
+            with self.assertRaises(ValueError):
+                resolve_subpath(root, "/etc/passwd")
+            with self.assertRaises(ValueError):
+                scan_root(root, subpath="../outside")
+
+    def test_detect_backup_traps_flags_large_bak_and_www(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            ha_dir = Path(tmp) / "config"
+            addon_dir = Path(tmp) / "addon_configs"
+            (ha_dir / "www" / "images").mkdir(parents=True)
+            (addon_dir / "heavy_addon").mkdir(parents=True)
+            (ha_dir / "home-assistant_v2.db.BAK").write_bytes(b"1" * 2048)
+            (ha_dir / "www" / "images" / "old.png").write_bytes(b"2" * 1500)
+            (addon_dir / "heavy_addon" / "clips.bin").write_bytes(b"3" * 4096)
+
+            traps = detect_backup_traps(
+                ha_dir,
+                addon_dir,
+                bak_threshold_bytes=1024,
+                www_threshold_bytes=1000,
+                addon_config_threshold_bytes=2000,
+            )
+            kinds = [t["kind"] for t in traps]
+            self.assertEqual(kinds, ["large_addon_config", "backup_or_archive_in_config", "large_www_folder"])
 
 
 if __name__ == "__main__":

@@ -364,7 +364,13 @@ class MetricsCollector:
     async def _disk_breakdown_loop(self) -> None:
         while not self._stop.is_set():
             try:
-                data = await self.client.get("/host/disks/default/usage?max_depth=1", timeout=65)
+                data = None
+                try:
+                    data = await self.client.get("/host/disks/default/usage?max_depth=2", timeout=65)
+                except APIError:
+                    data = None
+                if not isinstance(data, dict):
+                    data = await self.client.get("/host/disks/default/usage?max_depth=1", timeout=65)
                 if isinstance(data, dict):
                     self.last_disk_breakdown = data
             except asyncio.CancelledError:

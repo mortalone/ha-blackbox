@@ -1,5 +1,5 @@
 name: "HA Black Box"
-version: "0.1.14"
+version: "0.1.15"
 slug: "ha_blackbox"
 description: >-
   Independent flight recorder, incident diagnostics and Core auto-heal watchdog for Home Assistant.
@@ -27,6 +27,15 @@ map:
   - type: homeassistant_config
     read_only: true
     path: /homeassistant
+  - type: all_addon_configs
+    read_only: true
+    path: /addon_configs
+  - type: backup
+    read_only: true
+    path: /backup
+  - type: media
+    read_only: true
+    path: /media
   - type: share
     read_only: false
     path: /share
